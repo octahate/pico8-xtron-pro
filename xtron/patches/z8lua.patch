@@ -1,0 +1,75 @@
+diff --git a/fix32.h b/fix32.h
+index f97f626..b2edf0a 100644
+--- a/fix32.h
++++ b/fix32.h
+@@ -49,11 +49,16 @@ struct fix32
+     inline explicit fix32(int64_t x)  : m_bits(int32_t(x << 16)) {}
+     inline explicit fix32(uint64_t x) : m_bits(int32_t(x << 16)) {}
+ 
+-    // Support for long and unsigned long when it is a distinct
+-    // type from the standard int*_t types, e.g. on Windows.
++    // Support for int/unsigned int/long/unsigned long when distinct from int*_t (e.g. ARM newlib / Windows)
++    template<typename T,
++             typename std::enable_if<std::is_same<T, int>::value &&
++                                     !std::is_same<T, int32_t>::value>::type *...>
++    inline fix32(T x) : m_bits(int32_t(x << 16)) {}
++
+     template<typename T,
+              typename std::enable_if<(std::is_same<T, long>::value ||
+-                                      std::is_same<T, unsigned long>::value) &&
++                                      std::is_same<T, unsigned long>::value ||
++                                      std::is_same<T, unsigned int>::value) &&
+                                      !std::is_same<T, int32_t>::value &&
+                                      !std::is_same<T, uint32_t>::value &&
+                                      !std::is_same<T, int64_t>::value &&
+@@ -70,10 +75,11 @@ struct fix32
+     inline explicit operator int64_t()  const { return m_bits >> 16; }
+     inline explicit operator uint64_t() const { return m_bits >> 16; }
+ 
+-    // Additional casts for long and unsigned long on architectures where
+-    // these are not the same types as their cstdint equivalents.
++    // Additional casts for int/unsigned int/long/unsigned long when distinct from cstdint equivalents.
+     template<typename T,
+-             typename std::enable_if<(std::is_same<T, long>::value ||
++             typename std::enable_if<(std::is_same<T, int>::value ||
++                                      std::is_same<T, unsigned int>::value ||
++                                      std::is_same<T, long>::value ||
+                                       std::is_same<T, unsigned long>::value) &&
+                                      !std::is_same<T, int32_t>::value &&
+                                      !std::is_same<T, uint32_t>::value &&
+diff --git a/luaconf.h b/luaconf.h
+index 9d404b0..0de298e 100644
+--- a/luaconf.h
++++ b/luaconf.h
+@@ -590,10 +590,27 @@
+ #define luai_numpeek4(L,a)	(luaV_peek(L,a,4))
+ 
+ #define lua_number2str(s,n) [&]() { \
+-  int i = sprintf(s, "%1.4f", (double)n); \
+-  while (i > 0 && s[i - 1] == '0') s[--i] = '\0'; \
+-  if (i > 0 && s[i - 1] == '.') s[--i] = '\0'; \
+-  return i; }()
++  int32_t _b = (n).bits(); \
++  uint32_t _ab = (_b < 0) ? (uint32_t)(-(int64_t)_b) : (uint32_t)_b; \
++  uint32_t _ip = _ab >> 16; \
++  uint32_t _frac = ((_ab & 0xFFFFu) * 10000u + 32768u) >> 16; \
++  if (_frac >= 10000u) { _frac -= 10000u; _ip++; } \
++  int _i = 0; \
++  if (_b < 0 && (_ip != 0 || _frac != 0)) (s)[_i++] = '-'; \
++  char _tmp[8]; int _t = 0; \
++  if (_ip == 0) _tmp[_t++] = '0'; \
++  else { while (_ip > 0) { _tmp[_t++] = (char)('0' + (_ip % 10u)); _ip /= 10u; } } \
++  while (_t > 0) (s)[_i++] = _tmp[--_t]; \
++  if (_frac > 0) { \
++    (s)[_i++] = '.'; \
++    (s)[_i++] = (char)('0' + (_frac / 1000u) % 10u); \
++    (s)[_i++] = (char)('0' + (_frac / 100u) % 10u); \
++    (s)[_i++] = (char)('0' + (_frac / 10u) % 10u); \
++    (s)[_i++] = (char)('0' + (_frac % 10u)); \
++    while (_i > 0 && (s)[_i - 1] == '0') _i--; \
++  } \
++  (s)[_i] = '\0'; \
++  return _i; }()
+ 
+ #define luai_hashnum(i,n) (i = (n * z8::fix32::frombits(2654435769u)).bits())
+ 
