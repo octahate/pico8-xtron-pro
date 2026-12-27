@@ -806,6 +806,23 @@ static void run_usb_upload() {
                 g_cdc_data.write_bytes(err, 4);
                 draw_upload_ui(&g_p8_map, "WRITE ERROR!", 0xF800u, cidx + 1u, tot_chunks);
             }
+        } else if (cmd == 'R') {
+            /* Read bytes from existing P8PACK01 pack on flash: 'R' + offset(u32) + len(u32) */
+            uint8_t rhdr[8];
+            if (usb_cdc_read(rhdr, 8u, 2000u) != 8u) continue;
+            uint32_t roff = 0, rlen = 0;
+            memcpy(&roff, rhdr + 0, 4); memcpy(&rlen, rhdr + 4, 4);
+            if (rlen > P8_STORE_CHUNK_MAX) rlen = P8_STORE_CHUNK_MAX;
+            uint32_t got = p8_store_read(&g_p8_map, ext_flash_read_raw, roff, upload_buf, rlen);
+            uint8_t ok[6] = {'O', 'K', (uint8_t)got, (uint8_t)(got >> 8), (uint8_t)(got >> 16), (uint8_t)(got >> 24)};
+            g_cdc_data.write_bytes(ok, 6);
+            uint32_t sent = 0;
+            while (sent < got) {
+                uint32_t take = got - sent;
+                if (take > 64u) take = 64u;
+                g_cdc_data.write_bytes(upload_buf + sent, (int)take);
+                sent += take;
+            }
         } else if (cmd == 'V') {
             p8_store_scan(&g_p8_map, ext_flash_read_raw);
             g_p8_cart_count = p8_store_list_carts(&g_p8_map, ext_flash_read_raw, g_p8_carts, P8_PACK_MAX_CARTS);

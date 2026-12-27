@@ -108,7 +108,7 @@ static void p8_store_scan(P8StoreMap *m, P8FlashReadFn read_fn) {
             read_fn(base + 256u, (uint8_t *)&ch, sizeof(ch));
             if (memcmp(ch.magic, "P8CART01", 8) == 0 && ch.chunk_idx < P8_STORE_MAX_CHUNKS) {
                 m->chunk_to_phys[ch.chunk_idx] = (uint16_t)p;
-                m->p8_total_size = ch.total_size;
+                if (ch.chunk_idx == 0 || m->p8_total_size == 0) m->p8_total_size = ch.total_size;
                 m->p8_phys_list[m->p8_blocks++] = (uint8_t)p;
             } else {
                 m->other_blocks++;
@@ -168,24 +168,27 @@ static int p8_store_write_chunk(
     if (chunk_idx >= P8_STORE_MAX_CHUNKS || chunk_len == 0 || chunk_len > P8_STORE_CHUNK_MAX) return -1;
     if (p8_crc32(payload, chunk_len) != expected_crc) return -2;
 
+    int needs_erase = 0;
+    uint8_t phys;
+    int updating_existing = 0;
     if (m->chunk_to_phys[chunk_idx] != 0xFFFFu) {
         P8ChunkHeader existing;
         read_fn(((uint32_t)m->chunk_to_phys[chunk_idx] << 16) + 256u, (uint8_t *)&existing, sizeof(existing));
         if (memcmp(existing.magic, "P8CART01", 8) == 0 && existing.chunk_idx == chunk_idx &&
-            existing.chunk_len == chunk_len && existing.crc32 == expected_crc) {
+            existing.total_size == total_size && existing.chunk_len == chunk_len && existing.crc32 == expected_crc) {
             if (out_phys_block) *out_phys_block = m->chunk_to_phys[chunk_idx];
             return 0;
         }
-        return -3;
+        if (memcmp(existing.magic, "P8CART01", 8) != 0) return -3;
+        phys = (uint8_t)m->chunk_to_phys[chunk_idx];
+        needs_erase = 1;
+        updating_existing = 1;
+    } else {
+        uint32_t total_avail = (uint32_t)m->free_blocks + (uint32_t)m->reclaimable_blocks;
+        if (total_avail <= P8_STORE_RESERVE_FREE) return -4;
+        if (m->free_blocks > 0) phys = m->free_list[--m->free_blocks];
+        else { phys = m->reclaim_list[--m->reclaimable_blocks]; needs_erase = 1; }
     }
-
-    uint32_t total_avail = (uint32_t)m->free_blocks + (uint32_t)m->reclaimable_blocks;
-    if (total_avail <= P8_STORE_RESERVE_FREE) return -4;
-
-    int needs_erase = 0;
-    uint8_t phys;
-    if (m->free_blocks > 0) phys = m->free_list[--m->free_blocks];
-    else { phys = m->reclaim_list[--m->reclaimable_blocks]; needs_erase = 1; }
     uint32_t base = (uint32_t)phys << 16;
 
     uint8_t hdr[20], stat[256], page_buf[256], verify_buf[256];
@@ -193,9 +196,11 @@ static int p8_store_write_chunk(
     if (p8_le32(hdr) != P8_STORE_MAGIC_FTL || p8_le32(hdr + 16) != P8_STORE_VALID_FTL) return -5;
     if (p8_le16(hdr + 6) == 0xFFFFu) return -5;
     read_fn(base + 0xFF00u, stat, 256u);
-    for (int pg = 1; pg <= 254; pg++) {
-        if (needs_erase) { if (stat[pg] != 0xFFu && stat[pg] != 0x00u) return -6; }
-        else             { if (stat[pg] != 0xFFu) return -6; }
+    if (!updating_existing) {
+        for (int pg = 1; pg <= 254; pg++) {
+            if (needs_erase) { if (stat[pg] != 0xFFu && stat[pg] != 0x00u) return -6; }
+            else             { if (stat[pg] != 0xFFu) return -6; }
+        }
     }
 
     if (needs_erase) {
@@ -234,7 +239,7 @@ static int p8_store_write_chunk(
 
     m->chunk_to_phys[chunk_idx] = phys;
     m->p8_total_size = total_size;
-    m->p8_phys_list[m->p8_blocks++] = phys;
+    if (!updating_existing) m->p8_phys_list[m->p8_blocks++] = phys;
     if (out_phys_block) *out_phys_block = phys;
     return 0;
 }
